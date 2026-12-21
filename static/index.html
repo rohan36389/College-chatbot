@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VJIT Assistant</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312407a'/%3E%3Cpath d='M8 9l8 15 8-15' fill='none' stroke='white' stroke-width='4'/%3E%3C/svg%3E">
+<style>
+:root { --bg:#f5f6f8; --panel:#fff; --ink:#1c2430; --muted:#5b6675; --line:#dde2e8; --brand:#12407a; --on-brand:#fff; --soft:#e8eef7; --warn:#fff4d6; --warn-ink:#614700; color-scheme:light dark; }
+@media (prefers-color-scheme:dark) { :root { --bg:#12161c; --panel:#1b2129; --ink:#e7ebf0; --muted:#9ba7b5; --line:#303945; --brand:#8db7f0; --on-brand:#0e1a2b; --soft:#243246; --warn:#3a3016; --warn-ink:#f2d998; } }
+* { box-sizing:border-box; }
+body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui,"Segoe UI",sans-serif; }
+header { background:var(--panel); border-bottom:1px solid var(--line); }
+.bar { max-width:800px; margin:auto; padding:12px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+h1 { font-size:18px; margin:0; }
+#fresh { margin:0; font-size:13px; color:var(--muted); }
+button { font:inherit; cursor:pointer; }
+button:focus-visible, textarea:focus-visible, a:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+#new { background:none; border:1px solid var(--line); border-radius:8px; color:var(--ink); padding:6px 12px; font-size:14px; white-space:nowrap; }
+#notice { display:none; background:var(--warn); color:var(--warn-ink); font-size:14px; }
+#notice p { max-width:800px; margin:auto; padding:8px 16px; }
+main { flex:1; overflow-y:auto; }
+#log { max-width:800px; margin:auto; padding:20px 16px; display:flex; flex-direction:column; gap:18px; }
+.user { align-self:flex-end; max-width:85%; background:var(--brand); color:var(--on-brand); padding:9px 14px; border-radius:14px 14px 3px 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.bot { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; overflow-wrap:anywhere; }
+.bot > div > :first-child { margin-top:0; } .bot > div > :last-child { margin-bottom:0; }
+.bot p, .bot ul, .bot ol { margin:8px 0; } .bot ul, .bot ol { padding-left:22px; }
+.bot h3 { font-size:16px; margin:12px 0 4px; }
+.scroll { overflow-x:auto; } table { border-collapse:collapse; font-size:14px; margin:8px 0; } th, td { border:1px solid var(--line); padding:5px 9px; text-align:left; }
+a { color:var(--brand); } sup a { text-decoration:none; font-weight:600; padding:0 1px; }
+.sources { margin:12px 0 0; padding:10px 0 0; border-top:1px solid var(--line); list-style:none; font-size:13px; color:var(--muted); }
+.wait { color:var(--muted); }
+#ideas { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+#ideas button { background:var(--soft); color:var(--ink); border:0; border-radius:8px; padding:8px 12px; font-size:14px; text-align:left; }
+form { background:var(--panel); border-top:1px solid var(--line); }
+.ask { max-width:800px; margin:auto; padding:12px 16px 4px; display:flex; gap:8px; align-items:flex-end; }
+textarea { flex:1; resize:none; max-height:140px; font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:9px 12px; }
+#send { background:var(--brand); color:var(--on-brand); border:0; border-radius:10px; padding:10px 18px; } #send:disabled { opacity:.5; cursor:default; }
+.foot { max-width:800px; margin:auto; padding:0 16px 10px; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header><div class="bar"><div><h1>VJIT Assistant</h1><p id="fresh">Connecting…</p></div><button id="new" type="button">New chat</button></div></header>
+<div id="notice" role="status"><p></p></div>
+<main id="scroll"><div id="log" aria-live="polite"></div></main>
+<form id="form">
+  <div class="ask"><textarea id="q" rows="1" maxlength="1000" aria-label="Your question" placeholder="Ask a question about VJIT"></textarea><button id="send">Send</button></div>
+  <div class="foot">Answers use only the college website and are checked against it, but can still contain mistakes. Confirm fees and dates with the college: <a href="tel:+917373637637">+91 73 73 637 637</a></div>
+</form>
+<script>
+const $ = id => document.getElementById(id), log = $("log"), scroller = $("scroll");
+const IDEAS = ["Which B.Tech branches are offered?", "How do I contact the college?", "Tell me about the hostel", "Show the latest placement news", "Where can I find the R-25 regulations?"];
+let history = [], controller = null;
+
+const esc = s => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// Small, safe Markdown: text is escaped first, and only http(s) links are created.
+function inline(s, sources) {
+  const kept = [], keep = html => `\u0001${kept.push(html) - 1}\u0001`;
+  const link = (url, label) => keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  s = esc(s.replace(/\u0001/g, "")).replace(/\s*&lt;br\s*\/?&gt;\s*/gi, () => keep("<br>"));
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g, (_, t, u) => link(u, t));
+  s = s.replace(/https?:\/\/[^\s<\u0001]+/g, u => {
+    let tail = (u.match(/(?:&(?:quot|gt|lt|#39);.*|[.,;:!?*]+)$/) || [""])[0];
+    u = u.slice(0, u.length - tail.length);
+    if (u.endsWith(")") && !u.includes("(")) { u = u.slice(0, -1); tail = ")" + tail; }
+    return link(u, u) + tail;
+  });
+  s = s.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (m, list) => {
+    const refs = list.split(",").map(n => sources.find(x => x.n === +n)).filter(Boolean);
+    return refs.map(x => keep(`<sup><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.title)}">[${x.n}]</a></sup>`)).join("");
+  });
+  s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  while (/\u0001\d+\u0001/.test(s)) s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
+  return s;
+}
+function markdown(text, sources) {
+  const out = [], lines = text.split("\n"), f = s => inline(s, sources);
+  let list = null, para = [];
+  const endPara = () => { if (para.length) out.push(`<p>${para.map(f).join("<br>")}</p>`); para = []; };
+  const endList = () => { if (list) out.push(`</${list}>`); list = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim(); let m;
+    if (l.startsWith("|") && /^\|[\s:|-]+\|?$/.test((lines[i + 1] || "").trim())) {
+      endPara(); endList();
+      const cells = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => f(c.trim()));
+      let t = `<tr>${cells(l).map(c => `<th>${c}</th>`).join("")}</tr>`;
+      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) t += `<tr>${cells(lines[i]).map(c => `<td>${c}</td>`).join("")}</tr>`;
+      i--; out.push(`<div class="scroll"><table>${t}</table></div>`);
+    } else if ((m = l.match(/^#{1,6}\s+(.*)/))) { endPara(); endList(); out.push(`<h3>${f(m[1])}</h3>`); }
+    else if ((m = l.match(/^(?:([-*•])|(\d+)[.)])\s+(.*)/))) {
+      endPara(); const kind = m[1] ? "ul" : "ol";
+      if (list !== kind) { endList(); out.push(kind === "ol" ? `<ol start="${m[2]}">` : "<ul>"); list = kind; }
+      out.push(`<li>${f(m[3])}</li>`);
+    } else if (!l) endPara();
+    else { endList(); para.push(l); }
+  }
+  endPara(); endList();
+  return out.join("");
+}
+
+const day = s => { if (!s) return "date unknown"; const [y, m, d] = s.split("-"); return new Date(y, m - 1, d || 1).toLocaleDateString("en-IN", d ? {day:"numeric", month:"short", year:"numeric"} : {month:"short", year:"numeric"}); };
+const add = cls => { const el = document.createElement("div"); el.className = cls; log.append(el); return el; };
+const nearEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+const toEnd = () => { scroller.scrollTop = scroller.scrollHeight; };
+
+function welcome() {
+  log.innerHTML = "";
+  const el = add("bot");
+  el.innerHTML = `<div><p>Hello! Ask me anything about Vidya Jyothi Institute of Technology.</p></div><div id="ideas"></div>`;
+  for (const t of IDEAS) { const b = document.createElement("button"); b.type = "button"; b.textContent = t; b.onclick = () => ask(t); $("ideas").append(b); }
+}
+
+async function ask(text) {
+  text = text.trim();
+  if (!text || controller) return;
+  const mine = controller = new AbortController();
+  $("send").disabled = true; $("q").value = ""; $("q").style.height = "";
+  add("user").textContent = text;
+  const el = add("bot"); el.innerHTML = `<div class="wait">Searching the college website…</div>`; toEnd();
+  let answer = "", sources = [], buffer = "";
+  const draw = done => {
+    const stick = nearEnd();
+    el.innerHTML = `<div>${markdown(answer, sources)}</div>`;
+    if (done) {
+      const cited = new Set([...answer.matchAll(/\[([\d,\s]+)\]/g)].flatMap(m => m[1].split(",").map(Number)));
+      const used = sources.filter(s => cited.has(s.n));
+      if (used.length) el.insertAdjacentHTML("beforeend", `<ol class="sources">${used.map(s =>
+        `<li>[${s.n}] <a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>, ${s.archived ? "archived copy from " : ""}${day(s.captured)}</li>`).join("")}</ol>`);
+    }
+    if (stick) toEnd();
+  };
+  try {
+    const res = await fetch("/api/chat", {method:"POST", headers:{"Content-Type":"application/json"}, signal:mine.signal,
+      body:JSON.stringify({message:text, history:history.slice(-8).map(t => ({...t, content:t.content.slice(0, 8000)}))})});
+    if (!res.ok) throw new Error(res.status === 429 ? "Too many questions at once. Please wait a minute and try again." : "The server could not answer. Please try again.");
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream:true});
+      const events = buffer.split("\n\n"); buffer = events.pop();
+      for (const e of events) {
+        const d = JSON.parse(e.slice(6));
+        if (d.type === "sources") sources = d.sources;
+        if (d.type === "status" && !answer) el.innerHTML = `<div class="wait">Checking the answer against the website…</div>`;
+        if (d.type === "token") { answer += d.text; draw(false); }
+      }
+    }
+    if (!answer) throw new Error("No answer came back. Please try again.");
+    draw(true);
+    history.push({role:"user", content:text}, {role:"assistant", content:answer});
+  } catch (e) {
+    if (mine.signal.aborted) return;
+    el.innerHTML = `<div>${answer ? markdown(answer, sources) : ""}<p>${esc(e instanceof TypeError ? "Could not reach the server. Check that it is running, then try again." : e.message)}</p></div>`;
+  } finally {
+    if (controller === mine) { controller = null; $("send").disabled = false; $("q").focus(); }
+  }
+}
+
+async function status() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    const pages = Object.values(s.pages).reduce((a, b) => a + b, 0);
+    $("fresh").textContent = s.progress ? `${s.progress} (${pages} pages ready)`
+      : s.last_refresh ? `${pages} pages. Website last checked ${new Date(s.last_refresh * 1000).toLocaleString("en-IN", {day:"numeric", month:"short", hour:"numeric", minute:"2-digit"})}` : "Preparing…";
+    $("notice").style.display = s.live_site_healthy || !s.ready ? "none" : "block";
+    $("notice").firstElementChild.textContent = "Most pages on vjit.edu.in are currently down, so many answers come from dated archived copies.";
+  } catch { $("fresh").textContent = "Server not reachable"; }
+}
+
+$("form").onsubmit = e => { e.preventDefault(); ask($("q").value); };
+$("q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask($("q").value); } };
+$("q").oninput = e => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; };
+$("new").onclick = () => { controller?.abort(); controller = null; $("send").disabled = false; history = []; welcome(); $("q").focus(); };
+welcome(); status(); setInterval(status, 15000); $("q").focus();
+</script>
+</body>
+</html>
