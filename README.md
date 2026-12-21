@@ -19,11 +19,126 @@ Open http://127.0.0.1:8000/demo/ to see the chat button on a local copy of the c
 `python -m tools.make_demo`, then restart the server. The copy is for local testing only: do not publish it. It contains none of
 the website's own scripts, its forms send nothing, and links to broken pages open archived copies.
 
-To add the button to a real website, host this server on a public HTTPS address and put one line before `</body>`:
+To add the button to a real website, host this server on a public HTTPS address (see [Deploy](#deploy)) and put one line
+before `</body>`:
 
 ```html
 <script src="https://YOUR-CHATBOT-ADDRESS/widget.js" defer></script>
 ```
+
+## Deploy
+
+### What the server needs
+
+- **A machine that is always on.** The website refresh runs inside the server process, so platforms that put an idle app to
+  sleep or start it fresh for each request (serverless, most free tiers) do not suit it.
+- **One process only.** Answer reuse, rate limiting and the refresh schedule are kept in memory. Do not use `--workers`, and
+  do not run copies behind a load balancer.
+- **At least 2 GB of RAM** (the server uses about 1.1 GB with the search models loaded) and **2 GB of free disk** that persists
+  across restarts. The search models take about 500 MB in the Hugging Face cache (`~/.cache/huggingface`), and the website text
+  in `knowledge/runtime/` takes about 60 MB and grows with the site.
+- **Python 3.10 or newer**, with outbound internet access to `vjit.edu.in`, `web.archive.org`, `huggingface.co` (first start
+  only), `integrate.api.nvidia.com` and `api.groq.com`.
+- **API keys with enough capacity.** Each new question needs two to three model calls, and free keys refuse calls when many
+  arrive at once.
+
+### On an Ubuntu server
+
+These steps assume Ubuntu 22.04 or 24.04, a user named `vjit`, and a domain name such as `chat.example.edu` whose DNS A record
+points at the server.
+
+1. Install the system packages (`libgl1` and `libglib2.0-0` are needed by OpenCV, which the OCR uses):
+
+   ```
+   sudo apt update
+   sudo apt install -y git python3-venv python3-pip libgl1 libglib2.0-0
+   ```
+
+2. Get the code and install it:
+
+   ```
+   git clone https://github.com/rohan36389/College-chatbot.git ~/College-chatbot
+   cd ~/College-chatbot
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   ```
+
+3. Create `.env` from the example, add the API keys, and make it readable by this user only:
+
+   ```
+   cp .env.example .env
+   nano .env
+   chmod 600 .env
+   ```
+
+   Never commit `.env`: `.gitignore` already leaves it out.
+
+4. Run the server as a service, so it starts on boot and restarts if it stops. Create `/etc/systemd/system/vjit-chatbot.service`:
+
+   ```ini
+   [Unit]
+   Description=VJIT Assistant
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=vjit
+   WorkingDirectory=/home/vjit/College-chatbot
+   ExecStart=/home/vjit/College-chatbot/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log --forwarded-allow-ips 127.0.0.1
+   Restart=always
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Then start it:
+
+   ```
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now vjit-chatbot
+   journalctl -u vjit-chatbot -f
+   ```
+
+   The first start downloads the search models and reads the whole website, which takes a while, especially the OCR of scanned
+   PDFs. Check progress with `curl http://127.0.0.1:8000/api/status`. The server listens on 127.0.0.1 only, so it is not
+   reachable from outside until the next step.
+
+5. Put HTTPS in front of it. [Caddy](https://caddyserver.com/docs/install) gets and renews the certificate by itself. After
+   installing it, replace `/etc/caddy/Caddyfile` with:
+
+   ```
+   chat.example.edu {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+
+   Then run `sudo systemctl reload caddy`. Open ports 80 and 443 in the firewall, and leave port 8000 closed:
+
+   ```
+   sudo ufw allow OpenSSH
+   sudo ufw allow 80,443/tcp
+   sudo ufw enable
+   ```
+
+   If you use nginx instead, keep its default `proxy_buffering` (the server already sends `X-Accel-Buffering: no`, so answers
+   still stream) and pass `X-Forwarded-For`, so the rate limit (20 questions a minute) counts each visitor separately.
+
+6. Open `https://chat.example.edu`, ask a question, then add the `<script>` line above to the college website, using that
+   address.
+
+### Keeping it running
+
+- **Update the code:** `git pull`, then `.venv/bin/pip install -r requirements.txt` and `sudo systemctl restart vjit-chatbot`.
+  The website text in `knowledge/runtime/` is kept, so a restart does not read the whole site again.
+- **Refresh the website text by hand:** on the server, run `curl -X POST "http://127.0.0.1:8000/api/refresh?full=true"`. Requests
+  that arrive through the proxy are refused, so nobody can start one from outside.
+- **Logs:** `journalctl -u vjit-chatbot` shows each answer's stage times, and model or crawl failures.
+- **Backups:** `knowledge/runtime/` can always be rebuilt by a refresh, so back it up only to save the time of a full read.
+  `analytics.db` holds every question visitors asked: keep it on the server, and delete old rows if the college's privacy rules
+  require it.
+- **Do not publish the demo copy of the college homepage.** `demo/` is not in the repository, and `/demo` is only served when
+  that folder exists, so do not run `tools.make_demo` on the public server.
 
 ## How the website refresh works
 
