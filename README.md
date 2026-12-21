@@ -140,6 +140,48 @@ points at the server.
 - **Do not publish the demo copy of the college homepage.** `demo/` is not in the repository, and `/demo` is only served when
   that folder exists, so do not run `tools.make_demo` on the public server.
 
+### With Docker
+
+The `Dockerfile` builds an image with everything the server needs, including the search and OCR models, so the container
+starts without downloading them. It runs as an ordinary user and keeps the website text and `analytics.db` in `/data`. The
+requirements above still apply, except that Python comes in the image; the image itself takes about 4 GB of disk.
+
+1. Install Docker with the Compose plugin, get the code and create `.env` as in steps 2 and 3 above (skip the `venv` and
+   `pip` lines).
+2. Build and start it:
+
+   ```
+   docker compose up -d --build
+   docker compose logs -f
+   ```
+
+   `docker-compose.yml` publishes the server on `127.0.0.1:8000` only, keeps `/data` in the `chatbot-data` volume, restarts the
+   container if it stops, and sets the data paths so they win over the ones in `.env`. The first start reads the whole
+   website, as above.
+3. Put HTTPS in front of it with Caddy or nginx on the host, exactly as in step 5 above. Compose sets `FORWARDED_ALLOW_IPS=*`
+   so that the rate limit sees each visitor's address. That is safe only because the port is reachable from the host alone:
+   do not change it to `8000:8000`, or anyone could reach the server directly and pretend to be anyone.
+
+Day-to-day commands, run from the project folder:
+
+- **Update:** `git pull`, then `docker compose up -d --build`. The volume keeps the website text.
+- **Refresh by hand:** `docker compose exec chatbot python -c "import urllib.request as u; print(u.urlopen(u.Request('http://127.0.0.1:8000/api/refresh?full=true', method='POST')).read().decode())"`
+  (the image has no `curl`; the request must come from inside the container).
+- **Status:** `docker compose ps` shows `healthy` once the server answers. The health check allows 5 minutes for the start.
+- **Back up the question log:** `docker compose cp chatbot:/data/analytics.db ./analytics-backup.db`.
+
+Without Compose, the same container is:
+
+```
+docker build -t vjit-chatbot .
+docker run -d --name vjit-chatbot --restart unless-stopped --env-file .env \
+  -e VECTOR_DB_PATH=/data/vector_store.db -e SQLITE_DB_PATH=/data/analytics.db -e FORWARDED_ALLOW_IPS="*" \
+  -p 127.0.0.1:8000:8000 -v chatbot-data:/data vjit-chatbot
+```
+
+Keep the two `-e ..._PATH` settings: `.env.example` points both databases inside the app folder, which the container user
+cannot write to.
+
 ## How the website refresh works
 
 | Run | Default | What it does |

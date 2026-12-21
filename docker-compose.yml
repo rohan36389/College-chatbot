@@ -1,0 +1,21 @@
+# docker compose up -d --build     (needs .env next to this file: copy .env.example and add the API keys)
+services:
+  chatbot:
+    build: .
+    image: vjit-chatbot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # The port below is reachable from this machine only, so the one client is your HTTPS proxy:
+      # trust its X-Forwarded-For header, so the rate limit counts each visitor separately.
+      FORWARDED_ALLOW_IPS: "*"
+      # These win over the paths in .env, so the data always goes to the volume.
+      VECTOR_DB_PATH: /data/vector_store.db
+      SQLITE_DB_PATH: /data/analytics.db
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - chatbot-data:/data
+
+volumes:
+  chatbot-data:

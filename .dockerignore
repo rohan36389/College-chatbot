@@ -1,0 +1,17 @@
+# Secrets are passed at run time (--env-file .env), never built into the image.
+.env
+.env.*
+!.env.example
+
+# Data made by a running server, and the local demo copy of the college website.
+knowledge/
+analytics.db*
+demo/
+*.log
+
+.git/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
